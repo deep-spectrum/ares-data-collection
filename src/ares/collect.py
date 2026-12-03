@@ -90,8 +90,7 @@ class AresCollectorMaster(StateMachine):
         pass
 
     def _push_config_fail_run(self) -> None:
-        # TODO: Report error
-        self.terminate(1)
+        self.terminate("Failed to push configurations to neighbors")
 
     def _time_sync_pre(self) -> None:
         # TODO: Set timeout time
@@ -102,16 +101,15 @@ class AresCollectorMaster(StateMachine):
         pass
 
     def _time_sync_fail_run(self) -> None:
-        # TODO: Implement me
-        pass
+        self.terminate("Failed to synchronize time bases in time")
 
     def _push_start_run(self) -> None:
         # TODO: Implement me
         pass
 
     def _push_start_fail_run(self) -> None:
-        # TODO: Implement me
-        pass
+        self._dev.abort(broadcast=True)
+        self.terminate("One or more nodes failed to receive the start message")
 
     def _collect_data_pre(self) -> None:
         self._dev.ble_state(BleState.OFF)
@@ -133,4 +131,4 @@ class AresCollectorMaster(StateMachine):
     def _finalize_run(self) -> None:
         self._dev.led(0, state=LoraLedState.OFF)
         self._dev.led(1, state=LoraLedState.ON)
-        self.terminate(0)
+        self.terminate("Success")
