@@ -1,0 +1,141 @@
+from dataclasses import dataclass
+from enum import Enum, IntEnum, auto
+from typing import Callable, Any
+from types import TracebackType
+
+
+State = Enum
+
+
+@dataclass(frozen=True)
+class StateHooks:
+    """
+    Attributes:
+        entry: State entry function or None
+        run: State run function or None
+        exit: State exit function or None
+    """
+    entry: Callable[[], None] | None
+    run: Callable[[], None] | None
+    exit: Callable[[], None] | None
+
+
+class StateAction(IntEnum):
+    STATE_ACTION_ENTRY = auto()
+    STATE_ACTION_RUN = auto()
+    STATE_ACTION_EXIT = auto()
+
+
+@dataclass(frozen=True)
+class StateMachineInstrumentationHooks:
+    transition_hook: Callable[[State | None, State], None]
+    action_hook: Callable[[State, StateAction], None]
+
+
+class _StateMachineContextManager:
+    _state = False
+
+    def __enter__(self):
+        self._state = True
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: TracebackType | None):
+        self._state = False
+
+    def __bool__(self):
+        return self._state
+
+
+class StateMachine:
+    def __init__(self, states: dict[State, StateHooks], instrumentation: StateMachineInstrumentationHooks | None = None):
+        self._states = states
+        self._instrumentation = instrumentation
+        self._running: bool = False
+        self._current_state: State | None = None
+        self._result: Any
+
+        self._entry = _StateMachineContextManager()
+        self._run = _StateMachineContextManager()
+        self._exit = _StateMachineContextManager()
+
+    def set_initial(self, state: State):
+        if self._running:
+            raise RuntimeError("Already running")
+        self._running = True
+        self._result = None
+        self._current_state = None
+
+        with self._run:
+            self.enter_state(state)
+
+    def _invoke_transition_hook(self, prev_state: State | None, new_state: State):
+        if self._instrumentation is not None:
+            transition_hook = self._instrumentation.transition_hook
+            if transition_hook is not None:
+                transition_hook(prev_state, new_state)
+
+    def _invoke_action_hook(self, action: StateAction):
+        assert self._current_state is not None
+        if self._instrumentation is not None:
+            action_hook = self._instrumentation.action_hook
+            if action_hook is not None:
+                action_hook(self._current_state, action)
+
+    def _run_exit(self):
+        if self._current_state is None:
+            return
+
+        exit_ = self._states[self._current_state].exit
+        if exit_ is not None:
+            with self._exit:
+                self._invoke_action_hook(StateAction.STATE_ACTION_EXIT)
+                exit_()
+
+    def _run_entry(self):
+        assert self._current_state is not None
+        entry = self._states[self._current_state].entry
+        if entry is not None:
+            with self._entry:
+                self._invoke_action_hook(StateAction.STATE_ACTION_ENTRY)
+                entry()
+
+    def enter_state(self, state: State):
+        if not self._running:
+            raise RuntimeError("State machine not initialized")
+        if state not in self._states:
+            raise ValueError(f"{state} is not present in state machine")
+        if self._entry or self._exit:
+            raise RuntimeError("Cannot enter new state from a state entry or state exit")
+        if not self._run:
+            raise RuntimeError("Entering new states must be done internally")
+
+        self._run_exit()
+        self._invoke_transition_hook(self._current_state, state)
+        self._current_state = state
+        self._run_entry()
+
+    def run(self) -> bool:
+        if not self._running:
+            return False
+
+        assert self._current_state is not None
+        run = self._states[self._current_state].run
+        if run is not None:
+            with self._run:
+                self._invoke_action_hook(StateAction.STATE_ACTION_RUN)
+                run()
+
+        return self._running
+
+    def terminate(self, result: Any):
+        if self._entry or self._exit:
+            raise RuntimeError("Cannot terminated from a state entry or state exit")
+        if not self._run:
+            raise RuntimeError("ETerminating must be done internally")
+        self._result = result
+        self._running = False
+
+    @property
+    def result(self) -> Any:
+        if self._running:
+            raise RuntimeError("Cannot access the result while the state machine is still running")
+        return self._result
